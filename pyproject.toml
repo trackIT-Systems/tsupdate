@@ -66,6 +66,11 @@ warn_return_any = true
 warn_unused_configs = true
 disallow_untyped_defs = true
 
+# python3-systemd comes from Debian on the station and has no type stubs
+[[tool.mypy.overrides]]
+module = "systemd.*"
+ignore_missing_imports = true
+
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -14,6 +14,7 @@ retroactively on the last commit of their month. Everything newer is unreleased.
 - Status badges in the README and a published coverage badge.
 
 ### Changed
+- Log to the journal through `python3-systemd`'s `JournalHandler` (Debian package `python3-systemd`) instead of an own implementation of the native protocol; without it (macOS), log to stderr (tsOS-base#44).
 - Require Python 3.13 and the dependency versions shipped by Debian trixie; require scheduleparse 2026.10.3.
 - Always re-extract the image in `restore` instead of reusing a cached `.img`.
 - Scan loopback partitions with `losetup --partscan` instead of relying on `partprobe`.

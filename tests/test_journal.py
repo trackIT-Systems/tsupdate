@@ -1,50 +1,20 @@
-"""Tests for logging to the journal (native protocol) and to stderr."""
+"""Tests for logging to the journal (python3-systemd) and to stderr."""
 
 import logging
 import os
-import socket
-import struct
-import tempfile
-from pathlib import Path
 
 import pytest
 
 from tsupdate import configure_logging, journal
-from tsupdate.journal import JournalHandler, journal_field, stderr_is_journal, syslog_priority
+from tsupdate.journal import stderr_is_journal
 
 
-def parse_datagram(data: bytes) -> dict[str, str]:
-    """The fields of one native-protocol datagram."""
-    fields = {}
-    while data:
-        line, _, rest = data.partition(b"\n")
-        if b"=" in line:
-            key, _, value = line.partition(b"=")
-            fields[key.decode()] = value.decode()
-            data = rest
-        else:
-            (length,) = struct.unpack("<Q", rest[:8])
-            fields[line.decode()] = rest[8 : 8 + length].decode()
-            assert rest[8 + length : 9 + length] == b"\n"
-            data = rest[9 + length :]
-    return fields
+class FakeJournalHandler(logging.Handler):
+    """Stands in for python3-systemd's JournalHandler, which does not install off the station."""
 
-
-@pytest.fixture
-def journald():
-    """A datagram socket standing in for journald; yields (path, receive)."""
-    # AF_UNIX paths are limited to ~100 bytes, pytest's tmp_path can be longer
-    with tempfile.TemporaryDirectory(dir="/tmp") as directory:
-        path = os.path.join(directory, "socket")
-        server = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
-        server.bind(path)
-        server.settimeout(1)
-
-        def receive() -> dict[str, str]:
-            return parse_datagram(server.recv(65536))
-
-        yield path, receive
-        server.close()
+    def __init__(self, **fields):
+        super().__init__()
+        self.fields = fields
 
 
 @pytest.fixture
@@ -58,74 +28,6 @@ def root_logger():
             handler.close()
     root.handlers[:] = handlers
     root.setLevel(level)
-
-
-def make_logger(handler: logging.Handler) -> logging.Logger:
-    handler.setFormatter(logging.Formatter("%(name)s: %(message)s"))
-    logger = logging.getLogger("test.journal")
-    logger.handlers[:] = [handler]
-    logger.propagate = False
-    logger.setLevel(logging.DEBUG)
-    return logger
-
-
-@pytest.mark.parametrize(
-    "level, priority",
-    [(logging.CRITICAL, 2), (logging.ERROR, 3), (logging.WARNING, 4), (logging.INFO, 6), (logging.DEBUG, 7), (25, 6)],
-)
-def test_syslog_priority(level, priority):
-    assert syslog_priority(level) == priority
-
-
-def test_journal_field_plain_and_multiline():
-    assert journal_field("MESSAGE", "hello") == b"MESSAGE=hello\n"
-    assert journal_field("MESSAGE", "a\nb") == b"MESSAGE\n" + struct.pack("<Q", 3) + b"a\nb\n"
-
-
-def test_handler_sends_fields(journald):
-    path, receive = journald
-    logger = make_logger(JournalHandler("tstest", path))
-
-    logger.warning("Cannot read %s", "/dev/x")
-    fields = receive()
-
-    assert fields["MESSAGE"] == "test.journal: Cannot read /dev/x"
-    assert fields["PRIORITY"] == "4"
-    assert fields["SYSLOG_IDENTIFIER"] == "tstest"
-    assert fields["CODE_FILE"] == __file__
-    assert fields["CODE_FUNC"] == "test_handler_sends_fields"
-    assert int(fields["CODE_LINE"]) > 0
-
-
-def test_traceback_is_one_entry(journald):
-    path, receive = journald
-    logger = make_logger(JournalHandler("tstest", path))
-
-    try:
-        raise ValueError("broken")
-    except ValueError:
-        logger.exception("Failed")
-    fields = receive()
-
-    assert fields["PRIORITY"] == "3"
-    assert fields["MESSAGE"].startswith("test.journal: Failed\nTraceback")
-    assert fields["MESSAGE"].endswith("ValueError: broken")
-
-
-def test_send_failure_falls_back_to_stderr(journald, capsys):
-    path, _ = journald
-    handler = JournalHandler("tstest", path)
-    logger = make_logger(handler)
-    handler.socket.close()
-
-    logger.error("Lost")
-
-    assert capsys.readouterr().err == "<3>test.journal: Lost\n"
-
-
-def test_missing_socket_raises(tmp_path):
-    with pytest.raises(OSError):
-        JournalHandler("tstest", str(tmp_path / "missing"))
 
 
 def test_stderr_is_journal(monkeypatch, tmp_path):
@@ -143,22 +45,22 @@ def test_stderr_is_journal(monkeypatch, tmp_path):
         assert not stderr_is_journal()
 
 
-def test_configure_logging_uses_journal_under_systemd(monkeypatch, journald, root_logger):
-    path, receive = journald
+def test_configure_logging_uses_journal_under_systemd(monkeypatch, root_logger):
     monkeypatch.setattr(journal, "stderr_is_journal", lambda: True)
-    monkeypatch.setattr(JournalHandler.__init__, "__defaults__", (path,))
+    monkeypatch.setattr(journal, "JournalHandler", FakeJournalHandler)
 
     configure_logging("tsupdated")
-    logging.getLogger("tsupdate.daemon").info("Started")
-    fields = receive()
+    (handler,) = root_logger.handlers
+    record = logging.makeLogRecord({"name": "tsupdate.daemon", "levelname": "INFO", "msg": "Started"})
 
-    assert fields["MESSAGE"] == "tsupdate.daemon: Started"
-    assert fields["SYSLOG_IDENTIFIER"] == "tsupdated"
-    assert fields["PRIORITY"] == "6"
+    assert isinstance(handler, FakeJournalHandler)
+    assert handler.fields == {"SYSLOG_IDENTIFIER": "tsupdated"}
+    assert handler.format(record) == "tsupdate.daemon: Started"
 
 
 def test_configure_logging_on_terminal(monkeypatch, capsys, root_logger):
     monkeypatch.setattr(journal, "stderr_is_journal", lambda: False)
+    monkeypatch.setattr(journal, "JournalHandler", FakeJournalHandler)
 
     configure_logging("tsupdate")
     logging.getLogger("tsupdate.x").warning("Careful")
@@ -166,11 +68,39 @@ def test_configure_logging_on_terminal(monkeypatch, capsys, root_logger):
     assert capsys.readouterr().err == "WARNING: Careful\n"
 
 
-def test_configure_logging_without_journald(monkeypatch, capsys, tmp_path, root_logger):
+def test_configure_logging_without_python_systemd(monkeypatch, capsys, root_logger):
     monkeypatch.setattr(journal, "stderr_is_journal", lambda: True)
-    monkeypatch.setattr(JournalHandler.__init__, "__defaults__", (str(Path(tmp_path) / "missing"),))
+    monkeypatch.setattr(journal, "JournalHandler", None)
 
     configure_logging("tsupdate")
     logging.getLogger("tsupdate.x").warning("Careful")
 
     assert capsys.readouterr().err == "WARNING: Careful\n"
+
+
+def test_journal_fields(monkeypatch, root_logger):
+    """The fields python3-systemd sends; runs where it is installed (on a station)."""
+    pytest.importorskip("systemd.journal")
+    monkeypatch.setattr(journal, "stderr_is_journal", lambda: True)
+    configure_logging("tsupdated")
+    (handler,) = root_logger.handlers
+    sent = []
+    handler.send = lambda MESSAGE, **fields: sent.append({"MESSAGE": MESSAGE, **fields})
+
+    logging.getLogger("tsupdate.daemon").warning("Cannot read %s", "/dev/x")
+    try:
+        raise ValueError("broken")
+    except ValueError:
+        logging.getLogger("tsupdate.daemon").exception("Failed")
+    warning, error = sent
+
+    assert warning["MESSAGE"] == "tsupdate.daemon: Cannot read /dev/x"
+    assert warning["PRIORITY"] == "4"
+    assert warning["SYSLOG_IDENTIFIER"] == "tsupdated"
+    assert warning["CODE_FILE"] == __file__
+    assert warning["CODE_FUNC"] == "test_journal_fields"
+    assert warning["CODE_LINE"] > 0
+    # A traceback is part of MESSAGE, one entry
+    assert error["PRIORITY"] == "3"
+    assert error["MESSAGE"].startswith("tsupdate.daemon: Failed\nTraceback")
+    assert error["MESSAGE"].endswith("ValueError: broken")
