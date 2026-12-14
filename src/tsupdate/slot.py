@@ -422,9 +422,10 @@ def export_slot_source(root: Path, boot_dir: Path) -> Path:
     except OSError as e:
         raise UpdateError(f"Could not read {source / 'config.txt'}: {e}") from e
 
+    # Every installed kernel package counts (also armhf's v7 flavours, which have no slots)
     kernel_overlays = set()
-    for ks in find_kernel_sets(root).values():
-        kernel_overlays.update(p.name for p in _overlay_files(ks.overlay_dir))
+    for overlay_dir in (root / "usr" / "lib").glob("linux-image-*/overlays"):
+        kernel_overlays.update(p.name for p in _overlay_files(overlay_dir))
     own = [p for p in _overlay_files(source / "overlays") if p.name not in kernel_overlays]
 
     dest = root / BOOT_SLOT_SOURCE

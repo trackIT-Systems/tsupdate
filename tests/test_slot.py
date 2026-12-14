@@ -199,6 +199,20 @@ def test_convert_needs_boot_slot_support(boot_dir, booted_from, tmp_path, monkey
     assert (boot_dir / "slot-rootfs" / "overlays" / "handmade.dtbo").exists()
 
 
+def test_export_without_64bit_kernel(tmp_path):
+    root = make_root(tmp_path / "root", flavours=(), boot_slot_config=None)
+    lib = root / "usr/lib/linux-image-6.12.47+rpt-rpi-v7/overlays"
+    lib.mkdir(parents=True)
+    (lib / "uart0.dtbo").write_bytes(b"k")
+    boot = tmp_path / "boot"
+    (boot / "overlays").mkdir(parents=True)
+    (boot / "config.txt").write_text(FLAT_CONFIG)
+    (boot / "overlays" / "uart0.dtbo").write_bytes(b"k")
+    (boot / "overlays" / "wittypi4.dtbo").write_bytes(b"w")
+    dest = slot.export_slot_source(root, boot)
+    assert [p.name for p in (dest / "overlays").iterdir()] == ["wittypi4.dtbo"]
+
+
 def test_export_from_flat_and_slotted(tmp_path):
     root = make_root(tmp_path / "root", boot_slot_config=None)
     boot = tmp_path / "boot"
