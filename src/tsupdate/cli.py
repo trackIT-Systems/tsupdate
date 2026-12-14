@@ -8,7 +8,8 @@ from typing import Optional
 
 from tsupdate import __version__, configure_logging, is_root
 from tsupdate.status import get_system_status, format_status_text, format_status_json, read_booted_os_release
-from tsupdate.tryboot import execute_tryboot, execute_persist, rollback_tryboot
+from tsupdate.tryboot import execute_tryboot, execute_persist, rollback_tryboot, execute_convert
+from tsupdate import slot as boot_slot
 from tsupdate.syncroot import execute_syncroot, execute_mount, execute_unmount
 from tsupdate.apply import execute_apply
 from tsupdate.restore import execute_restore
@@ -24,6 +25,32 @@ from tsupdate.github import (
 import logging
 
 logger = logging.getLogger(__name__)
+
+
+def execute_slot_command(args) -> int:
+    """Run a `tsupdate slot` subcommand."""
+    from tsupdate import tryboot
+
+    if args.slot_command == "convert":
+        return execute_convert(reboot=not args.no_reboot, force=args.force)
+    if args.slot_command == "status":
+        configured = boot_slot.configured_slot(tryboot.BOOT_DIR)
+        trying = tryboot.read_tryboot_slot()
+        slots = sorted(p.name for p in tryboot.BOOT_DIR.glob(boot_slot.SLOT_PREFIX + "*") if p.is_dir())
+        print(f"config.txt boots:  {boot_slot.slot_name(configured) if configured else 'flat layout (no slot)'}")
+        print(f"tryboot.txt boots: {boot_slot.slot_name(trying) if trying else '-'}")
+        print(f"slots present:     {', '.join(slots) or '-'}")
+        return 0
+    if args.slot_command == "build":
+        boot_dir = args.boot_dir
+        cmdline = args.cmdline
+        if cmdline is None:
+            cmdline = (boot_dir / "cmdline.txt").read_text(encoding="utf-8")
+        boot_slot.build_slot(args.root, boot_dir, args.label, cmdline, allow_configured=args.allow_configured)
+        if args.dispatcher:
+            tryboot.write_file_atomic(boot_dir / "config.txt", boot_slot.dispatcher_config(args.label))
+        return 0
+    raise UpdateError(f"Unknown slot command {args.slot_command}")
 
 
 def execute_download(file_source: str) -> int:
@@ -220,6 +247,31 @@ def main():
         help="Do not reboot the system after rollback (default: reboot automatically)",
     )
     
+    # slot command
+    parser_slot = subparsers.add_parser(
+        "slot",
+        help="Boot slots: per-partition kernel sets on the boot partition",
+        description=(
+            "Boot slots (slot-rootfs/, slot-clonefs/) hold the kernel set of each root partition.\n\n"
+            "  status   show which slot config.txt and tryboot.txt boot\n"
+            "  build    build a slot from a mounted root partition (image build, kernel hook)\n"
+            "  convert  turn a flat boot partition into slots and tryboot into the new slot"
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    slot_sub = parser_slot.add_subparsers(dest="slot_command", required=True)
+    slot_sub.add_parser("status", help="Show the boot slot layout")
+    parser_slot_build = slot_sub.add_parser("build", help="Build a slot from a root partition")
+    parser_slot_build.add_argument("--root", type=Path, default=Path("/"), help="Mounted root partition (default: /)")
+    parser_slot_build.add_argument("--label", required=True, help="Partition label of the root partition (rootfs, clonefs)")
+    parser_slot_build.add_argument("--boot-dir", type=Path, default=Path("/boot/firmware"), help="Boot partition")
+    parser_slot_build.add_argument("--cmdline", help="Kernel command line (default: cmdline.txt of the boot partition)")
+    parser_slot_build.add_argument("--dispatcher", action="store_true", help="Also write config.txt as dispatcher for this slot")
+    parser_slot_build.add_argument("--allow-configured", action="store_true", help="Allow rewriting the slot config.txt boots")
+    parser_slot_convert = slot_sub.add_parser("convert", help="Convert a flat boot partition into boot slots")
+    parser_slot_convert.add_argument("--no-reboot", action="store_true", help="Do not tryboot into the new slot")
+    parser_slot_convert.add_argument("--force", action="store_true", help="Convert without boot slot support in the rootfs, or after a failed attempt")
+
     # syncroot command
     parser_syncroot = subparsers.add_parser(
         "syncroot",
@@ -409,7 +461,7 @@ def main():
         sys.exit(0)
     
     # Commands that require root privileges
-    privileged_commands = {"syncroot", "mount", "unmount", "apply", "restore", "tryboot", "persist", "rollback"}
+    privileged_commands = {"slot", "syncroot", "mount", "unmount", "apply", "restore", "tryboot", "persist", "rollback"}
     
     # Check if root is required for the requested command
     if args.command in privileged_commands:
@@ -445,6 +497,9 @@ def main():
             exit_code = rollback_tryboot(reboot=not args.no_reboot)
             sys.exit(exit_code)
     
+        if args.command == "slot":
+            sys.exit(execute_slot_command(args))
+
         # Handle syncroot command
         if args.command == "syncroot":
             exit_code = execute_syncroot(rsync_timeout_sec=args.rsync_timeout)

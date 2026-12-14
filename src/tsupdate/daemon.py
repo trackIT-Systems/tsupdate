@@ -26,7 +26,7 @@ from tsupdate.schedule import (
     is_in_maintenance_window,
     load_schedule,
 )
-from tsupdate.status import is_tryboot_active, read_booted_os_release
+from tsupdate.status import get_booted_partition, is_tryboot_active, read_booted_os_release
 from tsupdate.syncroot import execute_syncroot
 from tsupdate.tryboot import execute_tryboot, persist_boot_configuration
 from tsupdate.utils import ARTIFACTS_DIR, DEFAULT_RSYNC_TIMEOUT_SEC, ensure_file, prune_artifacts
@@ -77,6 +77,7 @@ def load_config(config_path: Path) -> dict:
         "github_url": None,
         "max_releases": 5,
         "persist_timeout": 600,  # 10 minutes
+        "convert_boot_slots": True,  # convert a flat boot partition into boot slots (tsupdate#10)
         "update_countdown": 60,  # 1 minute
         "rsync_timeout": DEFAULT_RSYNC_TIMEOUT_SEC,  # wall-clock limit for syncroot/apply rsync (0 = unlimited)
         "do": "check",  # Regular behavior: what to do (nothing, check, download, apply)
@@ -328,7 +329,38 @@ def handle_tryboot_persist(timeout: int) -> bool:
     return True
 
 
-def finalize_boot(persist_timeout: int) -> None:
+def maybe_convert_boot_slots() -> None:
+    """Convert a flat boot partition into boot slots once this release supports them.
+
+    Runs only on a settled boot (regular, or a persisted tryboot), so a station converts only
+    after its update to a release with boot slot support has been persisted. A conversion
+    whose tryboot failed is not retried automatically.
+    """
+    from tsupdate import slot
+    from tsupdate.tryboot import BOOT_DIR, execute_convert
+
+    if slot.is_slotted(BOOT_DIR):
+        return
+    if not (Path("/") / slot.BOOT_SLOT_SOURCE).is_dir():
+        logger.debug("This release has no boot slot support, keeping the flat boot partition")
+        return
+    booted = get_booted_partition()
+    if booted and slot.was_trybooted(BOOT_DIR / slot.slot_name(booted[2])):
+        logger.error(
+            "The tryboot into %s failed earlier; the boot partition stays flat until "
+            "'tsupdate slot convert --force' is run",
+            slot.slot_name(booted[2]),
+        )
+        return
+    logger.info("Converting the flat boot partition into boot slots")
+    try:
+        notify_users("tsupdate: converting the boot partition to boot slots, rebooting via tryboot")
+        execute_convert(reboot=True)
+    except UpdateError as e:
+        logger.error("Boot slot conversion failed, keeping the flat boot partition: %s", e)
+
+
+def finalize_boot(persist_timeout: int, convert_boot_slots: bool = False) -> None:
     """
     Startup housekeeping after a (try)boot.
 
@@ -341,6 +373,8 @@ def finalize_boot(persist_timeout: int) -> None:
     settled = handle_tryboot_persist(persist_timeout)
     if update_state.forget_if_version_changed(_running_version()) and settled:
         prune_artifacts(ARTIFACTS_DIR)
+    if settled and convert_boot_slots:
+        maybe_convert_boot_slots()
 
 
 def notify_users(message: str) -> None:
@@ -977,7 +1011,7 @@ def run_daemon(config_path: Path, schedule_path: Optional[Path] = None, verbose:
             logger.info("Schedule file %s not found or invalid, updates can be applied at any time", schedule_path)
     
     # Handle tryboot persistence on startup
-    finalize_boot(config.get("persist_timeout", 600))
+    finalize_boot(config.get("persist_timeout", 600), bool(config.get("convert_boot_slots", True)))
     
     # Enter main loop
     try:

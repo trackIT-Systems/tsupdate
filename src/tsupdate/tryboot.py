@@ -9,6 +9,7 @@ import tempfile
 from pathlib import Path
 from typing import Optional, Tuple
 
+from tsupdate import slot
 from tsupdate.errors import UpdateError
 from tsupdate.status import is_tryboot_active, get_booted_partition, get_inactive_partition
 
@@ -21,6 +22,9 @@ CMDLINE_FILE = BOOT_DIR / "cmdline.txt"
 TRYLINE_FILE = BOOT_DIR / "tryline.txt"
 CONFIG_FILE = BOOT_DIR / "config.txt"
 TRYBOOT_CONFIG_FILE = BOOT_DIR / "tryboot.txt"
+
+# Where the inactive root partition is mounted to build its boot slot
+SLOT_SOURCE_MOUNT = Path("/media/tsupdate-slot-source")
 
 
 def write_file_atomic(path: Path, content: str, preserve_times: bool = False) -> None:
@@ -254,6 +258,13 @@ def is_tryboot_persisted() -> bool:
     Returns:
         True if tryboot is persisted (files match), False otherwise
     """
+    tryboot_label = read_tryboot_slot()
+    if tryboot_label is not None:
+        try:
+            return TRYBOOT_CONFIG_FILE.read_text(encoding="utf-8") == CONFIG_FILE.read_text(encoding="utf-8")
+        except OSError:
+            return False
+
     if not TRYLINE_FILE.exists() or not CMDLINE_FILE.exists():
         return False
     
@@ -271,11 +282,24 @@ def is_tryboot_persisted() -> bool:
 
 def persist_boot_configuration() -> None:
     """
-    Persist the current boot configuration by copying tryline.txt to cmdline.txt.
+    Persist the current boot configuration.
+
+    With boot slots, tryboot.txt is a dispatcher for the tried slot: it atomically replaces
+    config.txt, which switches kernel set and root partition at once. Without slots,
+    tryline.txt is copied to cmdline.txt.
     
     Raises:
         UpdateError: tryline.txt does not exist or cmdline.txt cannot be written.
     """
+    tryboot_label = read_tryboot_slot()
+    if tryboot_label is not None:
+        try:
+            write_file_atomic(CONFIG_FILE, TRYBOOT_CONFIG_FILE.read_text(encoding="utf-8"))
+        except OSError as e:
+            raise UpdateError(f"Could not write {CONFIG_FILE}: {e}") from e
+        logger.info("Persisted boot slot %s: %s now boots it", slot.slot_name(tryboot_label), CONFIG_FILE)
+        return
+
     tryline_content = read_tryline_file()
     if tryline_content is None:
         raise UpdateError(f"{TRYLINE_FILE} does not exist")
@@ -316,7 +340,7 @@ def execute_persist(reboot: bool = False) -> int:
     # Persist configuration
     persist_boot_configuration()
     
-    logger.info("Boot configuration persisted successfully by writing cmdline.txt from tryline.txt")
+    logger.info("Boot configuration persisted")
     
     if reboot:
         logger.info("Rebooting system")
@@ -367,6 +391,15 @@ def rollback_tryboot(reboot: bool = True) -> int:
     
     logger.info("Current partition (tryboot): %s (p%s)", current_label, current_partition_num)
     logger.info("Rolling back to: %s (p%s)", previous_label, previous_partition_num)
+
+    if read_tryboot_slot() is not None:
+        # config.txt still boots the previous slot; dropping tryboot.txt is all it takes
+        if is_tryboot_persisted():
+            write_file_atomic(CONFIG_FILE, slot.dispatcher_config(previous_label))
+            logger.info("Restored %s to boot %s", CONFIG_FILE, slot.slot_name(previous_label))
+        TRYBOOT_CONFIG_FILE.unlink(missing_ok=True)
+        logger.info("Removed %s, rollback complete", TRYBOOT_CONFIG_FILE)
+        return _reboot_after_rollback(reboot)
     
     # Read current cmdline.txt to get base content
     cmdline_content = read_cmdline_file()
@@ -408,7 +441,10 @@ def rollback_tryboot(reboot: bool = True) -> int:
         logger.info("Removed tryboot configuration files: %s", ', '.join(removed_files))
     
     logger.info("Rollback complete")
-    
+    return _reboot_after_rollback(reboot)
+
+
+def _reboot_after_rollback(reboot: bool) -> int:
     if reboot:
         logger.info("Rebooting system to complete rollback")
         try:
@@ -463,13 +499,20 @@ def execute_tryboot(reboot: bool = True) -> int:
     
     logger.info("Current partition: %s (p%s)", current_label, current_partition)
     logger.info("Target partition: %s (p%s)", target_label, target_partition)
+
+    if slot.is_slotted(BOOT_DIR):
+        prepare_slot_tryboot(target_device, target_label)
+        return _reboot_tryboot(reboot)
     
     copy_and_modify_cmdline(target_device, target_partition, target_label)
     copy_config_to_tryboot()
     add_cmdline_entry()
     
     logger.info("Tryboot configuration complete, tryboot.txt written with cmdline reference")
-    
+    return _reboot_tryboot(reboot)
+
+
+def _reboot_tryboot(reboot: bool) -> int:
     if reboot:
         logger.info("Rebooting system to activate tryboot")
         try:
@@ -482,3 +525,122 @@ def execute_tryboot(reboot: bool = True) -> int:
     return 0
 
 
+
+
+# ============================================================================
+# Boot slots (tsOS-base#38)
+# ============================================================================
+
+def read_tryboot_slot() -> Optional[str]:
+    """Label of the slot tryboot.txt points at, or None (no tryboot.txt, or a flat one)."""
+    try:
+        return slot.slot_label_in(TRYBOOT_CONFIG_FILE.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+
+
+def active_slot_cmdline() -> str:
+    """Kernel command line of the slot config.txt boots (operator settings live there)."""
+    label = slot.configured_slot(BOOT_DIR)
+    path = BOOT_DIR / slot.slot_name(label) / "cmdline.txt" if label else CMDLINE_FILE
+    try:
+        return path.read_text(encoding="utf-8").strip()
+    except OSError as e:
+        raise UpdateError(f"Could not read {path}: {e}") from e
+
+
+def write_slot_tryboot(label: str) -> None:
+    """Point tryboot.txt at a built slot and mark the slot as tried."""
+    slot_dir = BOOT_DIR / slot.slot_name(label)
+    if not (slot_dir / "config.txt").is_file():
+        raise UpdateError(f"{slot_dir} is not a complete boot slot")
+    slot.mark_tryboot(slot_dir)
+    write_file_atomic(TRYBOOT_CONFIG_FILE, slot.dispatcher_config(label))
+    logger.info("Wrote %s for %s", TRYBOOT_CONFIG_FILE, slot.slot_name(label))
+
+
+def prepare_slot_tryboot(target_device: str, target_label: str) -> None:
+    """Build the inactive partition's slot from that partition and point tryboot.txt at it.
+
+    Also drops the flat kernel set left over from the conversion (nothing boots it once
+    config.txt is a dispatcher) and updates firmware blobs that differ.
+    """
+    from tsupdate.syncroot import mount_context
+
+    slot.remove_flat_kernel_set(BOOT_DIR)
+    cmdline = slot.set_cmdline_root(active_slot_cmdline(), target_device)
+    with mount_context(target_device, SLOT_SOURCE_MOUNT) as root:
+        base_config = None
+        if not (root / slot.BOOT_SLOT_SOURCE / "config.txt").is_file():
+            active = slot.configured_slot(BOOT_DIR)
+            logger.warning(
+                "%s has no %s; deriving the slot config from the active slot's",
+                target_device,
+                slot.BOOT_SLOT_SOURCE / "config.txt",
+            )
+            base_config = (BOOT_DIR / slot.slot_name(active) / "config.txt").read_text(encoding="utf-8")
+        slot.build_slot(root, BOOT_DIR, target_label, cmdline, base_config=base_config)
+        slot.update_firmware(root, BOOT_DIR)
+    write_slot_tryboot(target_label)
+
+
+def execute_convert(reboot: bool = True, force: bool = False) -> int:
+    """Convert a flat boot partition into boot slots (tsupdate#10).
+
+    Builds the slot of the running root partition from that partition, keeping the operator's
+    cmdline.txt and config.txt, and tryboots into it. The daemon persists the slot like any
+    other tryboot, which turns config.txt into the dispatcher. The flat kernel set stays until
+    the next slot update, so a power cut at any step leaves a bootable station.
+
+    Args:
+        reboot: Reboot into the slot with tryboot
+        force: Convert even if this root partition has no boot slot support
+            (usr/lib/tsos/boot-slot) or an earlier conversion tryboot failed
+
+    Returns:
+        0 if converted or already slotted.
+
+    Raises:
+        UpdateError: The conversion is not possible (see message).
+    """
+    if slot.is_slotted(BOOT_DIR):
+        logger.info("%s already boots from %s", CONFIG_FILE, slot.slot_name(slot.configured_slot(BOOT_DIR)))
+        return 0
+    if not is_regular_boot() and not is_tryboot_persisted():
+        raise UpdateError("System is booted via an unpersisted tryboot; persist it before converting to boot slots")
+
+    booted = get_booted_partition()
+    if not booted:
+        raise UpdateError("Could not determine current boot partition")
+    device, _, label = booted
+    if label not in ("rootfs", "clonefs"):
+        raise UpdateError(f"Unexpected root partition label {label!r} on {device}")
+
+    slot_dir = BOOT_DIR / slot.slot_name(label)
+    if not force:
+        if not (Path("/") / slot.BOOT_SLOT_SOURCE).is_dir():
+            raise UpdateError(f"/{slot.BOOT_SLOT_SOURCE} is missing; this release has no boot slot support")
+        if slot.was_trybooted(slot_dir):
+            raise UpdateError(
+                f"A tryboot into {slot_dir} already failed; not retrying automatically (use --force)"
+            )
+
+    cmdline = read_cmdline_file()
+    if cmdline is None:
+        raise UpdateError(f"Could not read {CMDLINE_FILE}")
+    try:
+        base_config = CONFIG_FILE.read_text(encoding="utf-8")
+    except OSError as e:
+        raise UpdateError(f"Could not read {CONFIG_FILE}: {e}") from e
+
+    slot.build_slot(
+        Path("/"),
+        BOOT_DIR,
+        label,
+        slot.set_cmdline_root(cmdline, device),
+        base_config=base_config,
+        extra_overlay_dirs=(BOOT_DIR / "overlays",),
+    )
+    write_slot_tryboot(label)
+    logger.info("Boot partition prepared for %s; tryboot into it to finish the conversion", slot.slot_name(label))
+    return _reboot_tryboot(reboot)
