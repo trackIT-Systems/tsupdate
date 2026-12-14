@@ -592,8 +592,8 @@ def prepare_slot_tryboot(target_device: str, target_label: str) -> None:
 def execute_convert(reboot: bool = True, force: bool = False) -> int:
     """Convert a flat boot partition into boot slots (tsupdate#10).
 
-    Builds the slot of the running root partition from that partition, keeping the operator's
-    cmdline.txt and config.txt, and tryboots into it. The daemon persists the slot like any
+    Builds the slot of the running root partition from that partition, with the release's slot
+    config (usr/lib/tsos/boot-slot) and the station's cmdline.txt, and tryboots into it. The daemon persists the slot like any
     other tryboot, which turns config.txt into the dispatcher. The flat kernel set stays until
     the next slot update, so a power cut at any step leaves a bootable station.
 
@@ -633,10 +633,20 @@ def execute_convert(reboot: bool = True, force: bool = False) -> int:
     cmdline = read_cmdline_file()
     if cmdline is None:
         raise UpdateError(f"Could not read {CMDLINE_FILE}")
-    try:
-        base_config = CONFIG_FILE.read_text(encoding="utf-8")
-    except OSError as e:
-        raise UpdateError(f"Could not read {CONFIG_FILE}: {e}") from e
+
+    # The slot config is the release's (usr/lib/tsos/boot-slot), not the station's top-level
+    # config.txt: deltas never updated the boot partition, so its config.txt can lag behind
+    # the release, and hand edits are not kept (decided 2026-12-14). Only a forced conversion
+    # of a release without boot slot support falls back to the station's files.
+    base_config = None
+    extra_overlays: tuple = ()
+    if not (Path("/") / slot.BOOT_SLOT_SOURCE / "config.txt").is_file():
+        logger.warning("No /%s; using the station's %s and overlays", slot.BOOT_SLOT_SOURCE, CONFIG_FILE)
+        try:
+            base_config = CONFIG_FILE.read_text(encoding="utf-8")
+        except OSError as e:
+            raise UpdateError(f"Could not read {CONFIG_FILE}: {e}") from e
+        extra_overlays = (BOOT_DIR / "overlays",)
 
     slot.build_slot(
         Path("/"),
@@ -644,7 +654,7 @@ def execute_convert(reboot: bool = True, force: bool = False) -> int:
         label,
         slot.set_cmdline_root(cmdline, device),
         base_config=base_config,
-        extra_overlay_dirs=(BOOT_DIR / "overlays",),
+        extra_overlay_dirs=extra_overlays,
     )
     write_slot_tryboot(label)
     logger.info("Boot partition prepared for %s; tryboot into it to finish the conversion", slot.slot_name(label))

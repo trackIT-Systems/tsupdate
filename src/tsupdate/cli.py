@@ -41,6 +41,9 @@ def execute_slot_command(args) -> int:
         print(f"tryboot.txt boots: {boot_slot.slot_name(trying) if trying else '-'}")
         print(f"slots present:     {', '.join(slots) or '-'}")
         return 0
+    if args.slot_command == "export":
+        boot_slot.export_slot_source(args.root, args.boot_dir)
+        return 0
     if args.slot_command == "build":
         boot_dir = args.boot_dir
         cmdline = args.cmdline
@@ -257,7 +260,8 @@ def main():
             "Boot slots (slot-rootfs/, slot-clonefs/) hold the kernel set of each root partition.\n\n"
             "  status   show which slot config.txt and tryboot.txt boot\n"
             "  build    build a slot from a mounted root partition (image build, kernel hook)\n"
-            "  convert  turn a flat boot partition into slots and tryboot into the new slot"
+            "  convert  turn a flat boot partition into slots and tryboot into the new slot\n"
+            "  export   copy the boot config and own overlays into the rootfs (last image build step)"
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -270,6 +274,9 @@ def main():
     parser_slot_build.add_argument("--cmdline", help="Kernel command line (default: cmdline.txt of the boot partition)")
     parser_slot_build.add_argument("--dispatcher", action="store_true", help="Also write config.txt as dispatcher for this slot")
     parser_slot_build.add_argument("--allow-configured", action="store_true", help="Allow rewriting the slot config.txt boots")
+    parser_slot_export = slot_sub.add_parser("export", help="Copy the boot config and own overlays into the rootfs")
+    parser_slot_export.add_argument("--root", type=Path, default=Path("/"), help="Root partition (default: /)")
+    parser_slot_export.add_argument("--boot-dir", type=Path, default=Path("/boot/firmware"), help="Boot partition")
     parser_slot_convert = slot_sub.add_parser("convert", help="Convert a flat boot partition into boot slots")
     parser_slot_convert.add_argument("--no-reboot", action="store_true", help="Do not tryboot into the new slot")
     parser_slot_convert.add_argument("--force", action="store_true", help="Convert without boot slot support in the rootfs, or after a failed attempt")

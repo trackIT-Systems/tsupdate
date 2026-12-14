@@ -66,8 +66,8 @@ def test_slot_config_replaces_auto_initramfs_and_keeps_operator_lines(tmp_path):
     assert "auto_initramfs" not in config
     assert "os_prefix" not in config and "include" not in config
     assert "dtoverlay=wittypi4" in config and "enable_uart=1" in config
-    tail = config.split(slot.SLOT_BLOCK_BEGIN)[1]
-    assert tail.strip().splitlines() == [
+    block = config.split(slot.SLOT_BLOCK_BEGIN)[1].split(slot.SLOT_BLOCK_END)[0]
+    assert block.strip().splitlines() == [
         "[all]",
         "initramfs initramfs8 followkernel",
         "[pi5]",
@@ -156,28 +156,72 @@ def test_remove_flat_kernel_set(tmp_path):
 # --- slot-aware tryboot / persist / rollback ---------------------------------
 
 
-def test_convert_builds_slot_and_tryboots(boot_dir, booted_from, tmp_path, monkeypatch):
-    booted_from(2)
-    root = make_root(tmp_path / "root")
-    (boot_dir / "config.txt").write_text(FLAT_CONFIG)
+def _convert_env(boot_dir, tmp_path, monkeypatch, boot_slot_config=FLAT_CONFIG):
+    root = make_root(tmp_path / "root", boot_slot_config=boot_slot_config)
+    (boot_dir / "config.txt").write_text("# station's own\nauto_initramfs=1\ndtoverlay=handmade\n")
     (boot_dir / "overlays").mkdir()
-    (boot_dir / "overlays" / "custom.dtbo").write_bytes(b"c")
+    (boot_dir / "overlays" / "handmade.dtbo").write_bytes(b"c")
     real_build = slot.build_slot
     monkeypatch.setattr(tryboot.slot, "build_slot", lambda r, *a, **k: real_build(root, *a, **k))
     monkeypatch.setattr(tryboot, "Path", lambda p: root if p == "/" else Path(p))
+    return root
+
+
+def test_convert_uses_release_config_and_tryboots(boot_dir, booted_from, tmp_path, monkeypatch):
+    booted_from(2)
+    _convert_env(boot_dir, tmp_path, monkeypatch)
+    station_config = (boot_dir / "config.txt").read_text()
 
     assert tryboot.execute_convert(reboot=False) == 0
     slot_dir = boot_dir / "slot-rootfs"
-    assert (slot_dir / "overlays" / "custom.dtbo").exists()
-    assert "dtoverlay=wittypi4" in (slot_dir / "config.txt").read_text()
+    config = (slot_dir / "config.txt").read_text()
+    assert "dtoverlay=wittypi4" in config and "handmade" not in config
+    assert (slot_dir / "overlays" / "wittypi4.dtbo").exists()
+    assert not (slot_dir / "overlays" / "handmade.dtbo").exists()
     assert "root=/dev/mmcblk0p2" in (slot_dir / "cmdline.txt").read_text()
     assert slot.slot_label_in((boot_dir / "tryboot.txt").read_text()) == "rootfs"
-    assert (boot_dir / "config.txt").read_text() == FLAT_CONFIG  # untouched until persist
+    assert (boot_dir / "config.txt").read_text() == station_config  # untouched until persist
     assert slot.was_trybooted(slot_dir)
 
     # A failed tryboot is not retried without --force
     with pytest.raises(UpdateError, match="already failed"):
         tryboot.execute_convert(reboot=False)
+
+
+def test_convert_needs_boot_slot_support(boot_dir, booted_from, tmp_path, monkeypatch):
+    booted_from(2)
+    _convert_env(boot_dir, tmp_path, monkeypatch, boot_slot_config=None)
+    with pytest.raises(UpdateError, match="no boot slot support"):
+        tryboot.execute_convert(reboot=False)
+    # --force falls back to the station's own config and overlays
+    assert tryboot.execute_convert(reboot=False, force=True) == 0
+    assert "dtoverlay=handmade" in (boot_dir / "slot-rootfs" / "config.txt").read_text()
+    assert (boot_dir / "slot-rootfs" / "overlays" / "handmade.dtbo").exists()
+
+
+def test_export_from_flat_and_slotted(tmp_path):
+    root = make_root(tmp_path / "root", boot_slot_config=None)
+    boot = tmp_path / "boot"
+    (boot / "overlays").mkdir(parents=True)
+    (boot / "config.txt").write_text(FLAT_CONFIG + "dtoverlay=analog-frontend\n")
+    (boot / "overlays" / "uart0-pi5.dtbo").write_bytes(b"ov")  # from the kernel package
+    (boot / "overlays" / "analog-frontend.dtbo").write_bytes(b"af")  # our own
+    dest = slot.export_slot_source(root, boot)
+    assert sorted(p.name for p in (dest / "overlays").iterdir()) == ["analog-frontend.dtbo"]
+    assert (dest / "config.txt").read_text() == FLAT_CONFIG + "dtoverlay=analog-frontend\n"
+
+    # Slotted (2027 images): the configured slot's files, without the tsupdate block
+    slot.build_slot(root, boot, "rootfs", CMDLINE)
+    (boot / "config.txt").write_text(slot.dispatcher_config("rootfs"))
+    with open(boot / "slot-rootfs" / "config.txt", "a") as f:
+        f.write("dtparam=variant=1\n")  # appended by a variant after the slot block
+    dest = slot.export_slot_source(root, boot)
+    exported = (dest / "config.txt").read_text()
+    assert slot.SLOT_BLOCK_BEGIN not in exported and "initramfs8" not in exported
+    assert "analog-frontend" in exported and exported.endswith("dtparam=variant=1\n")
+    # and a slot built from the export keeps the variant's line
+    rebuilt = slot.make_slot_config(exported, slot.find_kernel_sets(root))
+    assert rebuilt.startswith(slot.SLOT_BLOCK_BEGIN) and "dtparam=variant=1" in rebuilt
 
 
 def test_persist_slot_tryboot(boot_dir, booted_from):

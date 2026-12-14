@@ -53,6 +53,7 @@ FLAVOUR_FILTER = {"v8": "all", "2712": "pi5"}
 TRYBOOT_MARKER = ".tryboot-attempted"
 
 SLOT_BLOCK_BEGIN = "# --- boot slot (tsupdate) ---"
+SLOT_BLOCK_END = "# --- end of boot slot (tsupdate) ---"
 
 
 @dataclass(frozen=True)
@@ -138,20 +139,15 @@ def make_slot_config(base_config: str, kernels: Dict[str, KernelSet]) -> str:
     """Turn a config.txt into the config of a slot.
 
     Drops ``auto_initramfs``, ``initramfs``, ``os_prefix``, ``include`` and ``cmdline`` lines and
-    any previous slot block, then appends a slot block with explicit initramfs lines per model
-    and ``cmdline=cmdline.txt`` (resolved inside the slot through ``os_prefix``).
+    any previous slot block, then puts a slot block with explicit initramfs lines per model and
+    ``cmdline=cmdline.txt`` (resolved inside the slot through ``os_prefix``) at the top. Lines a
+    variant appends to the slot config later stay outside the block.
     """
-    kept = []
-    for line in base_config.splitlines():
-        if line.strip() == SLOT_BLOCK_BEGIN:
-            break  # everything after our marker was written by us
-        if _STRIP_RE.match(line):
-            continue
-        kept.append(line)
-    while kept and not kept[-1].strip():
-        kept.pop()
-    block = "\n".join([SLOT_BLOCK_BEGIN, initramfs_block(kernels), "cmdline=cmdline.txt"])
-    return "\n".join(kept + ["", block]) + "\n"
+    kept = [line for line in strip_slot_block(base_config).splitlines() if not _STRIP_RE.match(line)]
+    while kept and not kept[0].strip():
+        kept.pop(0)
+    block = [SLOT_BLOCK_BEGIN, initramfs_block(kernels), "cmdline=cmdline.txt", SLOT_BLOCK_END]
+    return "\n".join(block + kept) + "\n"
 
 
 def dispatcher_config(label: str) -> str:
@@ -390,3 +386,59 @@ def remove_flat_kernel_set(boot_dir: Path) -> List[str]:
         _fsync_dir(boot_dir)
         logger.info("Removed the flat kernel set from %s (%d entries)", boot_dir, len(removed))
     return removed
+
+
+def strip_slot_block(config_text: str) -> str:
+    """A slot config without the block tsupdate puts at its top (initramfs lines, cmdline=)."""
+    kept = []
+    inside = False
+    for line in config_text.splitlines():
+        if line.strip() == SLOT_BLOCK_BEGIN:
+            inside = True
+        elif line.strip() == SLOT_BLOCK_END:
+            inside = False
+        elif not inside:
+            kept.append(line)
+    while kept and not kept[-1].strip():
+        kept.pop()
+    return "\n".join(kept) + "\n" if kept else ""
+
+
+def export_slot_source(root: Path, boot_dir: Path) -> Path:
+    """Copy the boot partition's config and own overlays into the rootfs (``usr/lib/tsos/boot-slot``).
+
+    Runs as the last step of every image build (Pifile), after all config.txt edits, so the
+    rootfs carries the release's slot config: updates only carry the rootfs, and the next
+    slot is built from it. Takes the configured slot's files on a slotted boot partition,
+    the top-level ones on a flat one. Own overlays are those the kernel packages don't ship.
+
+    Returns:
+        The export directory.
+    """
+    label = configured_slot(boot_dir)
+    source = boot_dir / slot_name(label) if label else boot_dir
+    try:
+        config = strip_slot_block((source / "config.txt").read_text(encoding="utf-8"))
+    except OSError as e:
+        raise UpdateError(f"Could not read {source / 'config.txt'}: {e}") from e
+
+    kernel_overlays = set()
+    for ks in find_kernel_sets(root).values():
+        kernel_overlays.update(p.name for p in _overlay_files(ks.overlay_dir))
+    own = [p for p in _overlay_files(source / "overlays") if p.name not in kernel_overlays]
+
+    dest = root / BOOT_SLOT_SOURCE
+    if (dest / "overlays").exists():
+        shutil.rmtree(dest / "overlays")
+    (dest / "overlays").mkdir(parents=True)
+    _write_text(dest / "config.txt", config)
+    for ov in own:
+        _copy_file(ov, dest / "overlays" / ov.name)
+    logger.info(
+        "Exported %s and %d own overlays (%s) to %s",
+        source / "config.txt",
+        len(own),
+        ", ".join(p.name for p in own) or "-",
+        dest,
+    )
+    return dest
