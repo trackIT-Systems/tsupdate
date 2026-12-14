@@ -45,7 +45,9 @@ def execute_slot_command(args) -> int:
         boot_dir = args.boot_dir
         cmdline = args.cmdline
         if cmdline is None:
-            cmdline = (boot_dir / "cmdline.txt").read_text(encoding="utf-8")
+            active = boot_slot.configured_slot(boot_dir)
+            source = boot_dir / boot_slot.slot_name(active) / "cmdline.txt" if active else boot_dir / "cmdline.txt"
+            cmdline = source.read_text(encoding="utf-8")
         boot_slot.build_slot(args.root, boot_dir, args.label, cmdline, allow_configured=args.allow_configured)
         if args.dispatcher:
             tryboot.write_file_atomic(boot_dir / "config.txt", boot_slot.dispatcher_config(args.label))

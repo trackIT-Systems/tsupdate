@@ -571,15 +571,20 @@ def prepare_slot_tryboot(target_device: str, target_label: str) -> None:
     cmdline = slot.set_cmdline_root(active_slot_cmdline(), target_device)
     with mount_context(target_device, SLOT_SOURCE_MOUNT) as root:
         base_config = None
+        extra_overlays: tuple = ()
         if not (root / slot.BOOT_SLOT_SOURCE / "config.txt").is_file():
-            active = slot.configured_slot(BOOT_DIR)
+            active_dir = BOOT_DIR / slot.slot_name(slot.configured_slot(BOOT_DIR))
             logger.warning(
-                "%s has no %s; deriving the slot config from the active slot's",
+                "%s has no %s; deriving the slot config and own overlays from %s",
                 target_device,
                 slot.BOOT_SLOT_SOURCE / "config.txt",
+                active_dir,
             )
-            base_config = (BOOT_DIR / slot.slot_name(active) / "config.txt").read_text(encoding="utf-8")
-        slot.build_slot(root, BOOT_DIR, target_label, cmdline, base_config=base_config)
+            base_config = (active_dir / "config.txt").read_text(encoding="utf-8")
+            extra_overlays = (active_dir / "overlays",)
+        slot.build_slot(
+            root, BOOT_DIR, target_label, cmdline, base_config=base_config, extra_overlay_dirs=extra_overlays
+        )
         slot.update_firmware(root, BOOT_DIR)
     write_slot_tryboot(target_label)
 
