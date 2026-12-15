@@ -2,11 +2,12 @@
 
 import logging
 import os
+from importlib.metadata import version
 
 from tsupdate.journal import log_handler
 from tsupdate.status import read_booted_os_release
 
-__version__ = "2025.12.1"
+__version__ = version("tsupdate")
 
 # Read booted system OS release information at module import
 _booted_os_release = read_booted_os_release()
