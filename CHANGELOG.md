@@ -14,6 +14,7 @@ retroactively on the last commit of their month. Everything newer is unreleased.
 - Status badges in the README and a published coverage badge.
 
 ### Changed
+- A tag `YYYY.M.N` makes a GitHub release: the release workflow runs the tests, checks the tag against `pyproject.toml` and this file, and uses the version's section as notes.
 - The version is set only in `pyproject.toml` (now `2026.7.1`, the last release); `tsupdate.__version__` reads it from the installed package. It was stuck at `2025.12.1`.
 - Log to the journal through `python3-systemd`'s `JournalHandler` (Debian package `python3-systemd`) instead of an own implementation of the native protocol; without it (macOS), log to stderr (tsOS-base#44).
 - Require Python 3.13 and the dependency versions shipped by Debian trixie; require scheduleparse 2026.10.3.

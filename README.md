@@ -282,6 +282,8 @@ Module reference in [`docs/`](docs/): [daemon](docs/daemon.md), [status](docs/st
 
 [CalVer](https://calver.org) as `YEAR.MONTH.COUNT`, e.g. `2025.12.1`. See the [changelog](CHANGELOG.md) for what changed in each version.
 
+To release, set `version` in `pyproject.toml` (the only place; `tsupdate.__version__` reads it from the installed package), move the `Unreleased` entries to a new `## YYYY.M.N - YYYY-MM-DD` section in the changelog, commit and push the tag `YYYY.M.N`. The release workflow runs the tests, checks that the tag equals the version and that the changelog has a section for it, and creates the GitHub release with that section as notes.
+
 ## Authors
 
 Jonas Höchst <hoechst@trackit.systems>
