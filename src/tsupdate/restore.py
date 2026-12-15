@@ -65,6 +65,19 @@ def find_largest_img_in_zip(zip_path: Path) -> Optional[str]:
         return None
 
 
+def extracted_image_name(name: str) -> str:
+    """Name of the image extracted from a compressed download.
+
+    Drops the compression extension (.zip, .xz, .gz) and makes sure the name ends in .img,
+    without touching the rest: release names contain dots (tsOS-base-arm64-2027.0.14.zip).
+    """
+    for ext in (".zip", ".xz", ".gz"):
+        if name.endswith(ext):
+            name = name[: -len(ext)]
+            break
+    return name if name.endswith(".img") else name + ".img"
+
+
 def extract_image(compressed_path: Path, output_path: Path) -> bool:
     """
     Extract compressed image file using streaming to avoid memory issues.
@@ -320,23 +333,8 @@ def execute_restore(
             needs_extraction = True
         
         if needs_extraction:
-            # Determine extracted filename based on downloaded file name
-            # Remove compression extensions (.gz, .xz, .zip)
-            extracted_filename = downloaded_path.name
-            for ext in [".zip", ".xz", ".gz"]:
-                if extracted_filename.endswith(ext):
-                    extracted_filename = extracted_filename[:-len(ext)]
-                    break
-            
-            # For zip files, we extract a .img file, so append .img if not present
-            if downloaded_path.suffix == ".zip" or downloaded_path.suffixes[-1] == ".zip":
-                if not extracted_filename.endswith(".img"):
-                    # Use the downloaded filename without .zip, but ensure .img extension
-                    extracted_filename = extracted_filename.rsplit(".", 1)[0] + ".img"
-            elif not extracted_filename.endswith(".img"):
-                # For other compressed formats, ensure .img extension
-                extracted_filename = extracted_filename.rsplit(".", 1)[0] + ".img"
-            
+            extracted_filename = extracted_image_name(downloaded_path.name)
+            artifacts_path.mkdir(parents=True, exist_ok=True)
             extracted_path = artifacts_path / extracted_filename
             
             # Always extract afresh and never reuse an earlier .img: /data is world-writable, so

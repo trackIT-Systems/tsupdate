@@ -136,3 +136,18 @@ class TestCleanup:
         env.ensure_result = (local, True)
         assert restore.execute_restore(str(local)) == 0
         assert local.read_bytes() == IMG
+
+
+@pytest.mark.parametrize(
+    "name, expected",
+    [
+        ("tsOS-base-arm64-2027.0.14.zip", "tsOS-base-arm64-2027.0.14.img"),
+        ("tsOS-base-arm64-2026.9.1.img.xz", "tsOS-base-arm64-2026.9.1.img"),
+        ("image.img.gz", "image.img"),
+        ("raspios.xz", "raspios.img"),
+    ],
+)
+def test_extracted_image_name_keeps_version_dots(name, expected):
+    from tsupdate.restore import extracted_image_name
+
+    assert extracted_image_name(name) == expected
