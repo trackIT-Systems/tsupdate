@@ -568,8 +568,14 @@ def prepare_slot_tryboot(target_device: str, target_label: str) -> None:
     from tsupdate.syncroot import mount_context
 
     slot.remove_flat_kernel_set(BOOT_DIR)
-    cmdline = slot.set_cmdline_root(active_slot_cmdline(), target_device)
+    station_cmdline = active_slot_cmdline()
     with mount_context(target_device, SLOT_SOURCE_MOUNT) as root:
+        default = slot.read_release_cmdline(root)
+        if default is not None:
+            cmdline = slot.release_cmdline(default, station_cmdline, target_device)
+        else:
+            logger.warning("%s has no default cmdline; carrying over the active one", target_device)
+            cmdline = slot.set_cmdline_root(station_cmdline, target_device)
         base_config = None
         extra_overlays: tuple = ()
         if not (root / slot.BOOT_SLOT_SOURCE / "config.txt").is_file():
@@ -652,7 +658,11 @@ def execute_convert(reboot: bool = True, force: bool = False) -> int:
         Path("/"),
         BOOT_DIR,
         label,
-        slot.set_cmdline_root(cmdline, device),
+        (
+            slot.release_cmdline(default, cmdline, device)
+            if (default := slot.read_release_cmdline(Path("/"))) is not None
+            else slot.set_cmdline_root(cmdline, device)
+        ),
         base_config=base_config,
         extra_overlay_dirs=extra_overlays,
     )

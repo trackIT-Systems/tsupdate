@@ -321,6 +321,46 @@ def build_slot(
     return slot_dir
 
 
+# Kernel parameters that belong to the station, not to the release (tsconfig's
+# CONFIGURABLE_PARAMETERS). Everything else in a slot's cmdline comes from the release.
+OPERATOR_PARAMETERS = ("systemd.hostname", "timezone", "cfg80211.ieee80211_regdom")
+
+# Never carried into a slot: one-shot first-boot parameters
+DROPPED_PARAMETERS = ("repartition",)
+
+
+def _param_key(token: str) -> str:
+    return token.split("=", 1)[0]
+
+
+def release_cmdline(release_default: str, station_cmdline: str, root_device: str) -> str:
+    """The cmdline of a new slot: the release's default with the station's operator parameters.
+
+    Starts from ``release_default`` (``usr/lib/tsos/boot-slot/cmdline.txt`` of the partition the
+    slot belongs to), takes ``systemd.hostname``, ``timezone`` and
+    ``cfg80211.ieee80211_regdom`` from ``station_cmdline`` where the station has them, drops
+    one-shot parameters and points ``root=`` at ``root_device``. So a station keeps its name and
+    time zone across releases but gets each release's own kernel parameters (tsupdate#11).
+    """
+    station = {_param_key(t): t for t in station_cmdline.split() if _param_key(t) in OPERATOR_PARAMETERS}
+    tokens = []
+    for token in release_default.split():
+        key = _param_key(token)
+        if key in DROPPED_PARAMETERS:
+            continue
+        tokens.append(station.pop(key, token))
+    tokens.extend(station.values())  # operator parameters the release default doesn't have
+    return set_cmdline_root(" ".join(tokens), root_device)
+
+
+def read_release_cmdline(root: Path) -> Optional[str]:
+    """The release's default cmdline in a root partition, or None for releases without one."""
+    try:
+        return (root / BOOT_SLOT_SOURCE / "cmdline.txt").read_text(encoding="utf-8").strip() or None
+    except FileNotFoundError:
+        return None
+
+
 def set_cmdline_root(cmdline: str, root_device: str) -> str:
     """Replace the root= parameter of a kernel command line."""
     return re.sub(r"(?<!\S)root=\S+", lambda _: f"root={root_device}", cmdline.strip())
@@ -405,7 +445,7 @@ def strip_slot_block(config_text: str) -> str:
 
 
 def export_slot_source(root: Path, boot_dir: Path) -> Path:
-    """Copy the boot partition's config and own overlays into the rootfs (``usr/lib/tsos/boot-slot``).
+    """Copy the boot partition's config, cmdline and own overlays into the rootfs (``usr/lib/tsos/boot-slot``).
 
     Runs as the last step of every image build (Pifile), after all config.txt edits, so the
     rootfs carries the release's slot config: updates only carry the rootfs, and the next
@@ -433,6 +473,15 @@ def export_slot_source(root: Path, boot_dir: Path) -> Path:
         shutil.rmtree(dest / "overlays")
     (dest / "overlays").mkdir(parents=True)
     _write_text(dest / "config.txt", config)
+    try:
+        cmdline = (source / "cmdline.txt").read_text(encoding="utf-8").split()
+    except FileNotFoundError:
+        cmdline = None
+    if cmdline is not None:
+        default = " ".join(t for t in cmdline if _param_key(t) not in DROPPED_PARAMETERS)
+        _write_text(dest / "cmdline.txt", default + "\n")
+    else:
+        (dest / "cmdline.txt").unlink(missing_ok=True)
     for ov in own:
         _copy_file(ov, dest / "overlays" / ov.name)
     logger.info(

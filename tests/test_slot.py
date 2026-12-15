@@ -283,3 +283,73 @@ def test_tryboot_on_slotted_layout_builds_inactive_slot(boot_dir, booted_from, t
     assert slot.slot_label_in((boot_dir / "tryboot.txt").read_text()) == "clonefs"
     assert (boot_dir / "start4.elf").read_bytes() == b"fw-new"
     assert not (boot_dir / "tryline.txt").exists()
+
+
+# --- release cmdline (tsupdate#11) ------------------------------------------------
+
+RELEASE_2027 = (
+    "audit=0 psi=1 oops=panic panic=10 root=/dev/mmcblk0p2 rootwait "
+    "systemd.hostname=tsos-default-name timezone=Europe/Berlin watchdog.open_timeout=30"
+)
+STATION_2026 = (
+    "audit=0 panic=10 root=/dev/mmcblk0p2 rootwait systemd.hostname=station-7 "
+    "timezone=Europe/Lisbon cfg80211.ieee80211_regdom=PT watchdog_core.open_timeout=30"
+)
+
+
+def test_release_cmdline_keeps_operator_parameters_only():
+    cmd = slot.release_cmdline(RELEASE_2027, STATION_2026, "/dev/mmcblk0p3").split()
+    assert "psi=1" in cmd and "oops=panic" in cmd and "watchdog.open_timeout=30" in cmd
+    assert "watchdog_core.open_timeout=30" not in cmd  # 2026's parameter is not carried over
+    assert "systemd.hostname=station-7" in cmd and "timezone=Europe/Lisbon" in cmd
+    assert "cfg80211.ieee80211_regdom=PT" in cmd  # appended: the release default doesn't set it
+    assert "root=/dev/mmcblk0p3" in cmd
+    assert cmd.index("systemd.hostname=station-7") < cmd.index("watchdog.open_timeout=30")  # release order
+
+
+def test_release_cmdline_drops_repartition():
+    cmd = slot.release_cmdline("repartition " + RELEASE_2027, "root=/dev/mmcblk0p2", "/dev/mmcblk0p2")
+    assert "repartition" not in cmd.split()
+
+
+def test_export_writes_default_cmdline(tmp_path):
+    root = make_root(tmp_path / "root", boot_slot_config=None)
+    boot = tmp_path / "boot"
+    boot.mkdir()
+    (boot / "config.txt").write_text(FLAT_CONFIG)
+    (boot / "cmdline.txt").write_text("repartition " + RELEASE_2027 + "\n")
+    dest = slot.export_slot_source(root, boot)
+    assert (dest / "cmdline.txt").read_text() == RELEASE_2027 + "\n"
+    assert slot.read_release_cmdline(root) == RELEASE_2027
+
+
+def test_tryboot_uses_release_cmdline_of_target(boot_dir, booted_from, tmp_path, monkeypatch):
+    booted_from(2)
+    root = make_root(tmp_path / "newroot")
+    (root / slot.BOOT_SLOT_SOURCE / "cmdline.txt").write_text(RELEASE_2027 + "\n")
+    monkeypatch.setattr(tryboot, "get_inactive_partition", lambda: ("/dev/mmcblk0p3", 3, "clonefs"))
+    from contextlib import contextmanager
+
+    @contextmanager
+    def fake_mount(device, mount_point):
+        yield root
+
+    monkeypatch.setattr("tsupdate.syncroot.mount_context", fake_mount)
+    (boot_dir / "config.txt").write_text(slot.dispatcher_config("rootfs"))
+    (boot_dir / "slot-rootfs").mkdir()
+    (boot_dir / "slot-rootfs" / "cmdline.txt").write_text(STATION_2026 + "\n")
+
+    tryboot.execute_tryboot(reboot=False)
+    cmd = (boot_dir / "slot-clonefs" / "cmdline.txt").read_text().split()
+    assert "psi=1" in cmd and "systemd.hostname=station-7" in cmd and "root=/dev/mmcblk0p3" in cmd
+    assert "watchdog_core.open_timeout=30" not in cmd
+
+
+def test_convert_uses_release_cmdline(boot_dir, booted_from, tmp_path, monkeypatch):
+    booted_from(2)
+    root = _convert_env(boot_dir, tmp_path, monkeypatch)
+    (root / slot.BOOT_SLOT_SOURCE / "cmdline.txt").write_text(RELEASE_2027 + "\n")
+    (boot_dir / "cmdline.txt").write_text(STATION_2026 + "\n")
+    tryboot.execute_convert(reboot=False)
+    cmd = (boot_dir / "slot-rootfs" / "cmdline.txt").read_text().split()
+    assert "psi=1" in cmd and "timezone=Europe/Lisbon" in cmd and "root=/dev/mmcblk0p2" in cmd
