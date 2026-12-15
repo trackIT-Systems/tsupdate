@@ -208,9 +208,9 @@ def find_rsync_batch_file(extracted_dir: Path, update_filename: str) -> Optional
     Returns:
         Path to rsync batch file, or None if not found
     """
-    # Remove .tar, .tar.gz, .tgz extensions if present
+    # Remove .tar, .tar.gz, .tgz, .tar.xz extensions if present
     base_name = update_filename
-    for ext in [".tar.gz", ".tgz", ".tar"]:
+    for ext in [".tar.gz", ".tgz", ".tar.xz", ".tar"]:
         if base_name.endswith(ext):
             base_name = base_name[:-len(ext)]
             break

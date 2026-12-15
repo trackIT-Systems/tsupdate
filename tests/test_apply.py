@@ -31,9 +31,9 @@ rsync --filter=._- -aHAX --delete --numeric-ids --read-batch={BATCH_NAME} ${{1:-
 """
 
 
-def make_update_tar(tmp_path: Path, batch_sh: str = BATCH_SH, name: str = BATCH_NAME) -> Path:
-    archive = tmp_path / f"{name}.tar"
-    with tarfile.open(archive, "w") as tar:
+def make_update_tar(tmp_path: Path, batch_sh: str = BATCH_SH, name: str = BATCH_NAME, compression: str = "") -> Path:
+    archive = tmp_path / (f"{name}.tar" + (f".{compression}" if compression else ""))
+    with tarfile.open(archive, f"w:{compression}" if compression else "w") as tar:
         for member_name, data in (("batch.sh", batch_sh.encode()), (name, b"RSYNC-BATCH-BYTES")):
             info = tarfile.TarInfo(member_name)
             info.size = len(data)
@@ -89,6 +89,13 @@ class TestArchive:
         assert apply.find_rsync_batch_file(extracted, archive.name) == extracted / BATCH_NAME
         # Falls back to "any non-.sh file" when the archive was renamed
         assert apply.find_rsync_batch_file(extracted, "renamed.tar") == extracted / BATCH_NAME
+
+    def test_extract_and_find_batch_file_in_tar_xz(self, tmp_path, extract_dir):
+        # The update across DELTA_BASELINE (tsOS-base#69) ships xz-compressed
+        archive = make_update_tar(tmp_path, compression="xz")
+        assert archive.name.endswith(".tar.xz")
+        extracted = apply.extract_update_archive(archive)
+        assert apply.find_rsync_batch_file(extracted, archive.name) == extracted / BATCH_NAME
 
     def test_extract_missing_file(self, tmp_path, extract_dir):
         with pytest.raises(UpdateError, match="Update file does not exist"):

@@ -65,6 +65,21 @@ class TestFindApplicableBatchUpdate:
         rels = [release("x", "tsOS-base-arm64-update-2025.12.31-to-2026.1.1.tar")]
         assert github.find_applicable_batch_update(rels, "2025.12.3") is None
 
+    def test_finds_tar_xz(self):
+        rels = [release("2026.12.4", "tsOS-audio-arm64-update-2026.12.3-to-2026.12.4.tar.xz")]
+        assert github.find_applicable_batch_update(rels, "2026.12.3").endswith(".tar.xz")
+
+    def test_jump_to_new_series_only_from_stable_release(self):
+        # tsOS-base#69: final 2026 -> 2027 is taken automatically, but never from a pre-release
+        pre = release("2027.1.0", "tsOS-audio-arm64-update-2026.12.3-to-2027.1.0.tar.xz", prerelease=True)
+        assert github.find_applicable_batch_update([pre], "2026.12.3") is None
+        stable = release("2027.1.0", "tsOS-audio-arm64-update-2026.12.3-to-2027.1.0.tar.xz")
+        assert github.find_applicable_batch_update([pre, stable], "2026.12.3").endswith("2027.1.0.tar.xz")
+
+    def test_prerelease_within_series_still_taken(self):
+        pre = release("2026.12.4", "tsOS-audio-arm64-update-2026.12.3-to-2026.12.4.tar", prerelease=True)
+        assert github.find_applicable_batch_update([pre], "2026.12.3") is not None
+
     def test_empty_inputs(self):
         assert github.find_applicable_batch_update([], "2025.12.3") is None
         assert github.find_applicable_batch_update(RELEASES, "") is None

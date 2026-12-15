@@ -564,11 +564,21 @@ def find_latest_image(releases: List) -> Optional[str]:
     return None
 
 
+def _series(version: str) -> str:
+    """The year series of a CalVer version: "2027" for "2027.1.0"."""
+    return version.split(".", 1)[0]
+
+
 def find_applicable_batch_update(releases: List, current_version: str, max_releases: int = 5) -> Optional[str]:
     """
     Find batch update tar file matching current version.
     
-    Searches for files matching pattern: tsOS-{variant}-arm64-update-{current_version}-to-{next_version}.tar
+    Searches for files matching pattern:
+    tsOS-{variant}-arm64-update-{current_version}-to-{next_version}.tar[.gz|.xz]
+
+    An update into a new year series (e.g. 2026.12.3 -> 2027.1.0, the one update across the
+    security model boundary, tsOS-base#69) is only taken from a stable release, even when
+    pre-releases are included: stations jump to 2027 only once a 2027 release is marked stable.
     
     Args:
         releases: List of Release objects from PyGithub
@@ -589,9 +599,9 @@ def find_applicable_batch_update(releases: List, current_version: str, max_relea
     # Escape dots in version for regex
     escaped_version = re.escape(current_version)
     
-    # Pattern: tsOS-{variant}-arm64-update-{current_version}-to-{next_version}.tar(.gz)?
+    # Pattern: tsOS-{variant}-arm64-update-{current_version}-to-{next_version}.tar(.gz|.xz)?
     # Variant can be any string (e.g., "base", "pro")
-    pattern = rf'tsOS-([^-]+)-arm64-update-{escaped_version}-to-([0-9.]+)\.tar(\.gz)?$'
+    pattern = rf'tsOS-([^-]+)-arm64-update-{escaped_version}-to-([0-9.]+)\.tar(\.gz|\.xz)?$'
     
     logger.debug("Searching for batch update matching pattern: tsOS-*-arm64-update-%s-to-*.tar", current_version)
     
@@ -615,6 +625,13 @@ def find_applicable_batch_update(releases: List, current_version: str, max_relea
             if match:
                 variant = match.group(1)
                 next_version = match.group(2)
+                if _series(next_version) != _series(current_version) and getattr(release, "prerelease", False):
+                    logger.debug(
+                        "Skipping %s: an update into the %s series is only taken from a stable release",
+                        name,
+                        _series(next_version),
+                    )
+                    continue
                 logger.debug(
                     "Found applicable batch update: %s (variant: %s, updates to: %s)",
                     name,

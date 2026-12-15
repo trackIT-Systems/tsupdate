@@ -431,7 +431,7 @@ def main():
             "  - Queries GitHub Releases API\n"
             "  - Finds the latest release's image file URL\n"
             "  - Finds the next applicable batch update tar file (compatible with current version)\n\n"
-            "The batch update file name format is: tsOS-{variant}-arm64-update-{current_version}-to-{next_version}.tar\n\n"
+            "The batch update file name format is: tsOS-{variant}-arm64-update-{current_version}-to-{next_version}.tar[.gz|.xz]\n\n"
             "By default, only regular releases are considered. Use --pre to include pre-releases."
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
