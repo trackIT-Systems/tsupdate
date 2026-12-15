@@ -95,7 +95,7 @@ class TestExecuteTryboot:
         (boot_dir / "tryboot.txt").write_text("arm_64bit=1")  # no trailing newline
         tryboot.add_cmdline_entry()
         tryboot.add_cmdline_entry()
-        assert (boot_dir / "tryboot.txt").read_text() == "arm_64bit=1\ncmdline=tryline.txt\n"
+        assert (boot_dir / "tryboot.txt").read_text() == "arm_64bit=1\n[all]\ncmdline=tryline.txt\n"
 
 
 class TestPersist:
@@ -226,3 +226,12 @@ class TestBootFileWritesAreAtomic:
         with patch("os.replace", side_effect=OSError("power cut")), pytest.raises(UpdateError, match="power cut"):
             tryboot.rollback_tryboot(reboot=False)
         assert (boot_dir / "cmdline.txt").read_text() == "root=/dev/mmcblk0p3\n"
+
+
+def test_cmdline_entry_is_not_inside_a_model_section(boot_dir):
+    """tsOS-audio's config.txt ends in [pi5]: the entry must still apply on a Pi 3 or 4."""
+    (boot_dir / "tryboot.txt").write_text("arm_64bit=1\n[pi5]\narm_freq=800\n\ncmdline=tryline.txt\n")
+    tryboot.add_cmdline_entry()
+    text = (boot_dir / "tryboot.txt").read_text()
+    assert text.endswith("arm_freq=800\n\n[all]\ncmdline=tryline.txt\n")
+    assert text.count("cmdline=tryline.txt") == 1

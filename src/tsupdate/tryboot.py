@@ -218,18 +218,18 @@ def add_cmdline_entry() -> None:
         with open(TRYBOOT_CONFIG_FILE, "r", encoding="utf-8") as f:
             content = f.read()
         
-        # Append cmdline entry if not already present
-        entry = "cmdline=tryline.txt"
-        if entry not in content:
-            # Ensure content ends with newline before appending
-            if content and not content.endswith("\n"):
-                content += "\n"
-            content += entry + "\n"
-            
-            write_file_atomic(TRYBOOT_CONFIG_FILE, content)
-            logger.debug("Added cmdline entry to %s", TRYBOOT_CONFIG_FILE)
-        else:
+        # The entry goes into an [all] section: config.txt can end inside a model filter such as
+        # [pi5] (tsOS-audio's downclock), and the firmware ignores lines in a section that doesn't
+        # match. On a Pi 3 or 4 the tryboot then read cmdline.txt and booted the old partition.
+        entry = "[all]\ncmdline=tryline.txt\n"
+        if content.endswith(entry):
             logger.debug("Cmdline entry already present in %s", TRYBOOT_CONFIG_FILE)
+            return
+        lines = [line for line in content.splitlines() if line.strip() != "cmdline=tryline.txt"]
+        content = "\n".join(lines) + "\n" if lines else ""
+        content += entry
+        write_file_atomic(TRYBOOT_CONFIG_FILE, content)
+        logger.debug("Added cmdline entry to %s", TRYBOOT_CONFIG_FILE)
     except (OSError, IOError) as e:
         raise UpdateError(f"Could not add cmdline entry to {TRYBOOT_CONFIG_FILE}: {e}") from e
 
