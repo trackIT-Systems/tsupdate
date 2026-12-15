@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tsupdate"
-version = "2026.7.1"
+version = "2026.12.1"
 description = "Update daemon for tsOS-based devices using pidiff and Raspberry Pi tryboot"
 readme = "README.md"
 requires-python = ">=3.13"

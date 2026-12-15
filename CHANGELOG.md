@@ -8,14 +8,20 @@ retroactively on the last commit of their month. Everything newer is unreleased.
 
 ## Unreleased
 
+## 2026.12.1 - 2026-12-15
+
 ### Added
+- Boot slots: each root partition gets its own kernel set in `slot-<label>/` on the boot partition (kernels, initramfs, DTBs, overlays, slot `config.txt`), selected through `os_prefix`. On a slotted boot partition, tryboot builds the inactive partition's slot and updates firmware blobs that differ, persist makes it the default, rollback drops it. `tsupdate slot convert` turns a flat boot partition into a slot of the running partition; the daemon does so on a settled boot once the release ships `/usr/lib/tsos/boot-slot` (tsOS-base#67, #10).
+- `tsupdate slot export` copies the boot config, the overlays the kernel packages don't ship and the release's default `cmdline.txt` into `/usr/lib/tsos/boot-slot`; every Pifile runs it last. The conversion takes the slot config from there, not from the station's `config.txt`, which deltas never updated.
 - Check for updates when the maintenance window opens, not only every `check_interval`.
 - Tests for status, tryboot, apply, downloads, releases, daemon and CLI, run in CI.
 - Status badges in the README and a published coverage badge.
 
 ### Changed
+- A new slot starts from the release's kernel command line (e.g. `psi=1`, `oops=panic`) and takes only `systemd.hostname`, the timezone and `cfg80211.ieee80211_regdom` from the station, instead of copying the active `cmdline.txt` with another `root=` (#11).
+- Update files may be `.tar.xz`. An update into a new year series (e.g. the one update from the final 2026 release to 2027) is found like any other, but taken only from a release marked stable, never from a pre-release, even with `include_prereleases` (tsOS-base#69).
 - A tag `YYYY.M.N` makes a GitHub release: the release workflow runs the tests, checks the tag against `pyproject.toml` and this file, and uses the version's section as notes.
-- The version is set only in `pyproject.toml` (now `2026.7.1`, the last release); `tsupdate.__version__` reads it from the installed package. It was stuck at `2025.12.1`.
+- The version is set only in `pyproject.toml`; `tsupdate.__version__` reads it from the installed package. It was stuck at `2025.12.1`.
 - Log to the journal through `python3-systemd`'s `JournalHandler` (Debian package `python3-systemd`) instead of an own implementation of the native protocol; without it (macOS), log to stderr (tsOS-base#44).
 - Require Python 3.13 and the dependency versions shipped by Debian trixie; require scheduleparse 2026.10.3.
 - Always re-extract the image in `restore` instead of reusing a cached `.img`.
