@@ -18,6 +18,7 @@ from tsupdate.syncroot import (
     ROOT_UP,
     sync_root_partitions,
 )
+from tsupdate.usrupdate import mark_usr_updated
 from tsupdate.utils import ARTIFACTS_DIR, ensure_file, safe_cleanup
 
 logger = logging.getLogger(__name__)
@@ -385,6 +386,7 @@ def execute_restore(
                 # Sync from image to inactive partition
                 logger.info("Syncing %s to %s", image_mount, target_mount)
                 sync_root_partitions(source=image_mount, destination=target_mount)
+                mark_usr_updated(target_mount)
                 logger.info("Sync completed successfully")
                 success = True
                 return 0

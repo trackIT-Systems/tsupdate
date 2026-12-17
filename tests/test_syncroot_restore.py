@@ -2,6 +2,7 @@
 
 import gzip
 import lzma
+import os
 import subprocess
 import zipfile
 from unittest.mock import patch
@@ -76,6 +77,17 @@ class TestExecuteSyncroot:
         ), patch.object(syncroot, "sync_root_partitions"):
             assert syncroot.execute_syncroot() == 0
         mount.assert_called_once_with("/dev/mmcblk0p3", tmp_path / "root-up")
+
+    def test_marks_usr_updated(self, boot_dir, booted_from, tmp_path, monkeypatch):
+        booted_from(2)
+        monkeypatch.setattr(syncroot, "ROOT_UP", tmp_path / "root-up")
+        (tmp_path / "root-up" / "usr").mkdir(parents=True)
+        os.utime(tmp_path / "root-up" / "usr", (0, 0))
+        with patch.object(syncroot, "mount_partition"), patch.object(syncroot, "unmount_partition"), patch.object(
+            syncroot, "sync_root_partitions"
+        ):
+            syncroot.execute_syncroot()
+        assert (tmp_path / "root-up" / "usr").stat().st_mtime > 0
 
 
 IMG = b"\x00IMAGE" * 1000

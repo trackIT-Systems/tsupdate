@@ -47,3 +47,16 @@ def booted_from(monkeypatch):
         monkeypatch.setattr("tsupdate.daemon.is_tryboot_active", lambda: tryboot_active)
 
     return _set
+
+
+@pytest.fixture(autouse=True)
+def linker_cache(tmp_path, monkeypatch):
+    """Keep every test away from the real ldconfig and /var/lib/tsupdate (daemon start, #12)."""
+    from unittest.mock import MagicMock
+
+    from tsupdate import usrupdate
+
+    ran = MagicMock(return_value=None)
+    monkeypatch.setattr(usrupdate, "LINKER_CACHE_MARKER", tmp_path / "var-lib-tsupdate" / "linker-cache-release")
+    monkeypatch.setattr(usrupdate.subprocess, "run", ran)
+    return ran

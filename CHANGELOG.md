@@ -8,6 +8,9 @@ retroactively on the last commit of their month. Everything newer is unreleased.
 
 ## Unreleased
 
+### Fixed
+- A release no longer runs with the linker cache of the previous one (#12). The overlay's upper layer keeps `/etc/ld.so.cache` and `/etc/.updated` across updates, and systemd's update units never ran, because the images' `/usr` keeps the base image's mtime. `apply`, `restore` and `syncroot` now set the mtime of the written partition's `/usr`, so on its first boot `ldconfig.service`, `systemd-hwdb-update`, `systemd-sysusers` and `systemd-journal-catalog-update` run (`ConditionNeedsUpdate=`). `tsupdated` also runs `ldconfig` at startup whenever the booted release (PRETTY_NAME, VERSION_COMMIT, partition) differs from the last start (marker `/var/lib/tsupdate/linker-cache-release`), which covers a failed tryboot and a rollback as well. Before, a library that moved (librtlsdr from `/usr/local/lib` to `/usr/lib/aarch64-linux-gnu` in tsOS-vhf 2026.12.5) was only found through the loader's default directories, and after a rollback a library known only through `ld.so.conf.d` was not found at all.
+
 ## 2026.12.1 - 2026-12-15
 
 ### Added

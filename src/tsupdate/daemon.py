@@ -29,6 +29,7 @@ from tsupdate.schedule import (
 from tsupdate.status import get_booted_partition, is_tryboot_active, read_booted_os_release
 from tsupdate.syncroot import execute_syncroot
 from tsupdate.tryboot import execute_tryboot, persist_boot_configuration
+from tsupdate.usrupdate import refresh_linker_cache
 from tsupdate.utils import ARTIFACTS_DIR, DEFAULT_RSYNC_TIMEOUT_SEC, ensure_file, prune_artifacts
 
 logger = logging.getLogger(__name__)
@@ -364,12 +365,16 @@ def finalize_boot(persist_timeout: int, convert_boot_slots: bool = False) -> Non
     """
     Startup housekeeping after a (try)boot.
 
+    Rebuilds the linker cache when another release runs than at the last start (#12).
+
     Persists a tryboot configuration once the new system has been up long enough. An update
     that was attempted from an older version is history once the running version differs;
     only then, with the new boot configuration settled, is its download no longer needed and
     removed. Until then a failed boot would fall back and retry from the cached file instead
     of downloading again.
     """
+    # first, so libraries resolve right from the start, not only after the persist wait
+    refresh_linker_cache()
     settled = handle_tryboot_persist(persist_timeout)
     if update_state.forget_if_version_changed(_running_version()) and settled:
         prune_artifacts(ARTIFACTS_DIR)

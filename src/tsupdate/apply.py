@@ -17,6 +17,7 @@ from tsupdate.syncroot import (
     mount_context,
     ROOT_UP,
 )
+from tsupdate.usrupdate import mark_usr_updated
 from tsupdate.utils import ARTIFACTS_DIR, ensure_file, resolve_rsync_timeout_seconds, safe_cleanup
 
 logger = logging.getLogger(__name__)
@@ -515,6 +516,7 @@ def execute_apply(
                     )
                 raise UpdateError(f"Rsync failed with exit code {exit_code}: {message}", exit_code=exit_code)
             logger.info(message)
+            mark_usr_updated(mount_point)
     finally:
         # Cleanup temporary directory
         if extracted_dir:

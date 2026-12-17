@@ -10,6 +10,7 @@ from typing import Optional
 from tsupdate.errors import UpdateError, timeout_error
 from tsupdate.status import get_inactive_partition
 from tsupdate.tryboot import is_regular_boot, is_tryboot_persisted
+from tsupdate.usrupdate import mark_usr_updated
 from tsupdate.utils import resolve_rsync_timeout_seconds
 
 logger = logging.getLogger(__name__)
@@ -222,6 +223,7 @@ def execute_syncroot(rsync_timeout_sec: Optional[int] = None) -> int:
         logger.info("Mounted %s to %s", device, mount_point)
         logger.info("Syncing %s to %s", ROOT_RO, mount_point)
         sync_root_partitions(rsync_timeout_sec=rsync_timeout_sec)
+        mark_usr_updated(mount_point)
     
     logger.info("Sync completed successfully")
     return 0

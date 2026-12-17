@@ -1,6 +1,7 @@
 """Tests for pidiff archive handling and the rsync batch invocation in apply.py."""
 
 import io
+import os
 import subprocess
 import tarfile
 from pathlib import Path
@@ -227,6 +228,17 @@ class TestExecuteApply:
         assert cmd[0] == "rsync"
         assert cmd[-1] == str(env["target"])
         assert cmd[-2].startswith("--read-batch=") and cmd[-2].endswith(BATCH_NAME)
+
+    def test_marks_usr_updated_after_success_only(self, env):
+        usr = env["target"] / "usr"
+        usr.mkdir()
+        os.utime(usr, (0, 0))
+        with patch("subprocess.run", return_value=subprocess.CompletedProcess([], 23)), pytest.raises(UpdateError):
+            apply.execute_apply(str(env["archive"]))
+        assert usr.stat().st_mtime == 0
+        with patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0)):
+            apply.execute_apply(str(env["archive"]))
+        assert usr.stat().st_mtime > 0
 
     def test_version_mismatch_does_not_run_rsync(self, env):
         (env["target"] / "etc" / "os-release").write_text('PRETTY_NAME="tsOS base 2025.11.1"\n')
